@@ -1,9 +1,9 @@
 # Kali MCP container image.
 #
 # This repo is the source of truth for the image deployed as the cluster's `kali-mcp` service
-# (`kali.internal/mcp`): `kalilinux/kali-rolling` + the `mcp-kali-server` apt package, wrapped by
-# supergateway as streamable HTTP on :8000. The clone diverged from `pabpereza/kali-mcp`, which is
-# kept only as `upstream` — an upstream deletion must not be able to break the build.
+# (MCP over streamable HTTP on :8000): `kalilinux/kali-rolling` + the `mcp-kali-server` apt
+# package, wrapped by supergateway. The clone diverged from `pabpereza/kali-mcp`, which is kept
+# only as `upstream` — an upstream deletion must not be able to break the build.
 #
 # The estate reusable workflow builds the `docker/` context on a GitHub-hosted runner and, from
 # `main`, publishes `ghcr.io/nonagenticai/kali-mcp:sha-<7>` + `:latest`. gitops pins the sha tag.
