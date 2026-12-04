@@ -1,0 +1,41 @@
+# Kali MCP container image.
+#
+# This repo is the source of truth for the image deployed as the cluster's `kali-mcp` service
+# (`kali.internal/mcp`): `kalilinux/kali-rolling` + the `mcp-kali-server` apt package, wrapped by
+# supergateway as streamable HTTP on :8000. The clone diverged from `pabpereza/kali-mcp`, which is
+# kept only as `upstream` — an upstream deletion must not be able to break the build.
+#
+# The estate reusable workflow builds the `docker/` context on a GitHub-hosted runner and, from
+# `main`, publishes `ghcr.io/nonagenticai/kali-mcp:sha-<7>` + `:latest`. gitops pins the sha tag.
+name: image
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch: {}
+
+# A PR build must never cancel the main build that publishes the tag.
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    uses: nonagenticai/ci-workflows/.github/workflows/image-only.yml@main
+    permissions:
+      contents: read
+      packages: write
+    with:
+      image_name: kali-mcp
+      working_directory: docker
+      dockerfile: Dockerfile
+      build_timeout_minutes: 90
+      # The entrypoint starts two servers, so the smoke overrides it: what must be true at
+      # build time is that the scanning toolchain and the MCP binary are on PATH.
+      build_smoke: |
+        docker run --rm --entrypoint /bin/sh "$IMAGE_REF" -c 'command -v nmap && command -v mcp-server'
