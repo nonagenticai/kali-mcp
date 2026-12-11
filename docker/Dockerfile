@@ -86,6 +86,17 @@ RUN searchsploit -u || true && \
 
 RUN npm install -g supergateway
 
+# kali-rolling ships OpenSSL 3.6, which no longer supports SSLv3 — but Kali's wide-compatibility
+# profile (included from /etc/ssl/openssl.cnf and selected by `ssl_conf = ssl_sect`) still sets
+# `MinProtocol = SSLv3`. Any TLS init in a libssl consumer then aborts: dig exits 134
+# ("isc__tls_initialize(): RUNTIME_CHECK(OPENSSL_init_ssl(opts, NULL) == 1) failed") and core-
+# dumps, while `openssl` itself keeps working, so the image looks healthy (measured 2026-12-10 in
+# the deployed kali-mcp pod, image sha-3900702). Raising the floor to TLSv1 keeps the profile's
+# SECLEVEL=0 weak-cipher intent for every protocol libssl still supports.
+RUN sed -i 's/^MinProtocol = SSLv3$/MinProtocol = TLSv1/' /etc/ssl/kali.cnf && \
+    ! grep -q '^MinProtocol = SSLv3$' /etc/ssl/kali.cnf && \
+    grep -q '^MinProtocol = TLSv1$' /etc/ssl/kali.cnf
+
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
