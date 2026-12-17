@@ -6,7 +6,8 @@ Run inside the image (or against a patched copy with KALI_SERVER_PY pointing at 
     KALI_COMMAND_TIMEOUT=3 python3 /opt/kali-mcp-hardening/test_server.py
 
 Verifies: bounded output + truncation flags/markers, the concurrency cap (busy
-result and slot release), the timeout path, and the HTTP request limiter.
+result and slot release), the timeout path, the HTTP request limiter, clean JSON
+413/400 rejections, and 429 busy responses from both /api/command and tool routes.
 """
 from __future__ import annotations
 
@@ -124,7 +125,40 @@ def main() -> int:
     released.close()
     assert statuses == ["200 OK", "200 OK"], statuses
 
-    print("PASS: hardening self-test (output cap, truncation, concurrency, timeout, request cap)")
+    # 6. HTTP routes: an oversized body is a clean JSON 413 (not a 500 wrapping the
+    #    Werkzeug exception), malformed JSON is a clean JSON 400.
+    client = mod.app.test_client()
+    oversized = b'{"command":"echo hi","pad":"' + b"x" * (mod.MAX_REQUEST_BYTES + 1024) + b'"}'
+    r = client.post("/api/command", data=oversized, content_type="application/json")
+    assert r.status_code == 413, (r.status_code, r.get_data()[:200])
+    body = r.get_json()
+    assert body and body.get("success") is False, body
+    assert "too large" in body.get("error", "").lower(), body
+    r = client.post("/api/command", data=b"{not json", content_type="application/json")
+    assert r.status_code == 400, (r.status_code, r.get_data()[:200])
+    assert r.get_json().get("success") is False, r.get_json()
+
+    # 7. A saturated command cap surfaces as HTTP 429 on both /api/command and the
+    #    tool routes, carrying the structured busy payload.
+    acquired = 0
+    while mod.COMMAND_SLOTS.acquire(blocking=False):
+        acquired += 1
+    try:
+        r = client.post("/api/command", json={"command": "echo should-not-run"})
+        assert r.status_code == 429, (r.status_code, r.get_data()[:200])
+        assert r.get_json().get("busy") is True, r.get_json()
+        r = client.post("/api/tools/nmap", json={"target": "127.0.0.1"})
+        assert r.status_code == 429, (r.status_code, r.get_data()[:200])
+        assert r.get_json().get("busy") is True, r.get_json()
+    finally:
+        for _ in range(acquired):
+            mod.COMMAND_SLOTS.release()
+    assert acquired == mod.MAX_CONCURRENT_COMMANDS, (acquired, mod.MAX_CONCURRENT_COMMANDS)
+
+    print(
+        "PASS: hardening self-test (output cap, truncation, concurrency, timeout, "
+        "request cap, 413/400 errors, 429 busy routes)"
+    )
     return 0
 
 
