@@ -9,6 +9,7 @@ RUN apt-get update && \
     # --- Core Utilities ---
     curl \
     wget \
+    libcap2-bin \
     net-tools \
     iputils-ping \
     perl \
@@ -96,6 +97,20 @@ RUN npm install -g supergateway
 RUN sed -i 's/^MinProtocol = SSLv3$/MinProtocol = TLSv1/' /etc/ssl/kali.cnf && \
     ! grep -q '^MinProtocol = SSLv3$' /etc/ssl/kali.cnf && \
     grep -q '^MinProtocol = TLSv1$' /etc/ssl/kali.cnf
+
+# The Kali nmap binary ships file capabilities including cap_net_bind_service.
+# The deployed container drops ALL capabilities and adds only NET_RAW/NET_ADMIN;
+# execve rejects a file whose requested caps are not in the bounding set with
+# EPERM, so nmap could not start. Keep only the capabilities the pod grants.
+RUN setcap cap_net_admin,cap_net_raw=eip /usr/lib/nmap/nmap && \
+    getcap /usr/lib/nmap/nmap | grep -q 'cap_net_admin,cap_net_raw=eip' && \
+    ! getcap /usr/lib/nmap/nmap | grep -q 'cap_net_bind_service'
+
+# Abuse hardening for the packaged mcp-kali-server Flask backend (bounded command
+# output, concurrency caps, process-group timeouts, request limits, no CORS) plus
+# its runtime self-test. The patcher fails the build if upstream code moves.
+COPY patch_server.py test_server.py /opt/kali-mcp-hardening/
+RUN python3 /opt/kali-mcp-hardening/patch_server.py
 
 COPY entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
