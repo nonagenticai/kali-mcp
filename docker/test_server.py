@@ -59,15 +59,17 @@ def main() -> int:
     # 3. Concurrency cap: fill every slot, then the extra call is rejected with busy
     #    and HTTP-style error metadata, and slots are released afterwards.
     slots = mod.MAX_CONCURRENT_COMMANDS
+    timeout = mod.COMMAND_TIMEOUT
+    sleep_time = max(0.5, min(3.0, timeout / 2.0))
     results = []
 
     def run_sleeper():
-        results.append(mod.execute_command("sleep 3"))
+        results.append(mod.execute_command(f"sleep {sleep_time}"))
 
     threads = [threading.Thread(target=run_sleeper) for _ in range(slots)]
     for t in threads:
         t.start()
-    time.sleep(0.7)
+    time.sleep(min(0.5, sleep_time / 4.0))
     busy = mod.execute_command("echo should-not-run")
     assert busy.get("busy") is True, busy
     assert busy["success"] is False and busy["stdout"] == "", busy
