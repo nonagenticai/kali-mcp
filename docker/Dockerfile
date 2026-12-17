@@ -6,6 +6,7 @@ RUN apt-get update && \
     mcp-kali-server \
     nodejs \
     npm \
+    tini \
     # --- Core Utilities ---
     curl \
     wget \
@@ -87,6 +88,16 @@ RUN searchsploit -u || true && \
 
 RUN npm install -g supergateway
 
+# tini is PID 1 and reaps adopted orphans. supergateway's default streamableHttp mode is
+# stateless (one child per MCP request), spawned with `shell: true, detached: true`:
+# Node's direct child is `/bin/sh -c "mcp-server ..."`, and dash forks `python3 client.py`
+# instead of exec'ing it. When the request ends supergateway signals the process group;
+# Node reaps the sh but the orphaned python3 is reparented to PID 1 and node never
+# wait()s it, leaving one permanent zombie per MCP request (measured 2026-12-17 in a
+# fresh pod: ~50 zombies; 8 requests grew the count 56 -> 64). tini as PID 1 adopts and
+# reaps them.
+RUN command -v tini && test -x /usr/bin/tini && /usr/bin/tini -- /bin/true
+
 # kali-rolling ships OpenSSL 3.6, which no longer supports SSLv3 — but Kali's wide-compatibility
 # profile (included from /etc/ssl/openssl.cnf and selected by `ssl_conf = ssl_sect`) still sets
 # `MinProtocol = SSLv3`. Any TLS init in a libssl consumer then aborts: dig exits 134
@@ -123,4 +134,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=10s --timeout=5s --start-period=30s --retries=5 \
   CMD curl -sf http://localhost:5000/health || exit 1
 
-ENTRYPOINT ["/entrypoint.sh"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/entrypoint.sh"]

@@ -40,4 +40,4 @@ jobs:
       # file capabilities fit the container envelope, and the abuse-hardening patch passes
       # its behavior self-test (output cap, concurrency cap, timeout, request limiter).
       build_smoke: |
-        docker run --rm --entrypoint /bin/sh "$IMAGE_REF" -c 'command -v nmap && command -v mcp-server && getcap /usr/lib/nmap/nmap | grep -q "cap_net_admin,cap_net_raw=eip" && ! getcap /usr/lib/nmap/nmap | grep -q cap_net_bind_service && KALI_MAX_OUTPUT_BYTES=4096 KALI_MAX_CONCURRENT_COMMANDS=2 KALI_COMMAND_TIMEOUT=3 python3 /opt/kali-mcp-hardening/test_server.py'
+        docker run --rm --entrypoint /bin/sh "$IMAGE_REF" -c 'command -v tini && command -v nmap && command -v mcp-server && getcap /usr/lib/nmap/nmap | grep -q "cap_net_admin,cap_net_raw=eip" && ! getcap /usr/lib/nmap/nmap | grep -q cap_net_bind_service && KALI_MAX_OUTPUT_BYTES=4096 KALI_MAX_CONCURRENT_COMMANDS=2 KALI_COMMAND_TIMEOUT=3 python3 /opt/kali-mcp-hardening/test_server.py'

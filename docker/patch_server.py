@@ -8,7 +8,9 @@ Adds abuse hardening on top of the packaged Flask backend and MCP client:
   * a global command execution cap (KALI_MAX_CONCURRENT_COMMANDS, default 4) that
     rejects extra concurrent calls immediately instead of spawning unbounded work;
   * a global concurrent HTTP request cap (KALI_MAX_CONCURRENT_REQUESTS, default 32)
-    plus a bounded request body size (KALI_MAX_REQUEST_BYTES, default 1 MiB);
+    plus a bounded request body size (KALI_MAX_REQUEST_BYTES, default 1 MiB), with
+    oversized bodies rejected as a clean JSON 413 and malformed JSON as JSON 400;
+  * every tool route surfaces a saturated command cap as HTTP 429, like /api/command;
   * configurable command timeout (KALI_COMMAND_TIMEOUT, default 180 s) and process
     group termination on timeout;
   * health check via shutil.which instead of spawning four subprocesses per probe;
@@ -54,6 +56,24 @@ REQUEST_SLOTS = threading.BoundedSemaphore(MAX_CONCURRENT_REQUESTS)
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = MAX_REQUEST_BYTES
+
+
+@app.errorhandler(RequestEntityTooLarge)
+def _request_entity_too_large(e):
+    """Reject an oversized body with a clean JSON 413 instead of a wrapped 500."""
+    return jsonify({
+        "success": False,
+        "error": f"Request body too large (limit {MAX_REQUEST_BYTES} bytes)",
+    }), 413
+
+
+@app.errorhandler(HTTPException)
+def _http_exception(e):
+    """Serialise Werkzeug HTTP errors (400 malformed JSON, 413, ...) as JSON."""
+    return jsonify({
+        "success": False,
+        "error": e.description,
+    }), e.code
 
 
 class _GuardedIterable:
@@ -416,6 +436,14 @@ def patch_server(path: Path) -> None:
     if "import shutil" in src or "import signal" in src:
         raise SystemExit(f"{path}: imports already patched; refusing to double-patch")
     src = src.replace(import_anchor, import_anchor + "import shutil\nimport signal\nimport time\n", 1)
+    flask_import = "from flask import Flask, request, jsonify\n"
+    if src.count(flask_import) != 1:
+        raise SystemExit(f"{path}: expected exactly one Flask import line")
+    src = src.replace(
+        flask_import,
+        flask_import + "from werkzeug.exceptions import HTTPException, RequestEntityTooLarge\n",
+        1,
+    )
 
     # 2. Configuration + request concurrency middleware.
     config_old = "COMMAND_TIMEOUT = 180  # 5 minutes default timeout\n"
@@ -446,6 +474,29 @@ def patch_server(path: Path) -> None:
     health_end = src.index('@app.route("/mcp/capabilities"', health_start)
     src = src[:health_start] + HEALTH_FUNC + src[health_end:]
 
+    # 7. Route error handlers must not turn Werkzeug HTTP errors — notably the 413
+    #    raised by MAX_CONTENT_LENGTH while parsing request.json — into a 500.
+    except_anchor = "    except Exception as e:\n        logger.error(f\"Error in "
+    except_count = src.count(except_anchor)
+    if except_count != 11:
+        raise SystemExit(f"{path}: expected 11 route except blocks, found {except_count}")
+    src = src.replace(
+        except_anchor,
+        "    except HTTPException:\n        raise\n"
+        "    except Exception as e:\n        logger.error(f\"Error in ",
+    )
+
+    # 8. Every tool route returns 429 when the command concurrency cap is saturated,
+    #    matching /api/command, rather than 200 carrying a busy payload.
+    result_line = "        return jsonify(result)\n"
+    result_count = src.count(result_line)
+    if result_count != 10:
+        raise SystemExit(f"{path}: expected 10 plain tool results, found {result_count}")
+    src = src.replace(
+        result_line,
+        "        return jsonify(result), (429 if result.get(\"busy\") else 200)\n",
+    )
+
     # Build-time proof the expected markers are present in the result.
     for marker in (
         "MAX_OUTPUT_BYTES",
@@ -456,6 +507,9 @@ def patch_server(path: Path) -> None:
         "_ConcurrencyLimitMiddleware",
         "shutil.which(tool)",
         "429 if result.get(\"busy\")",
+        "from werkzeug.exceptions import HTTPException, RequestEntityTooLarge",
+        "@app.errorhandler(RequestEntityTooLarge)",
+        "except HTTPException:",
     ):
         if marker not in src:
             raise SystemExit(f"{path}: patched source is missing expected marker: {marker}")
